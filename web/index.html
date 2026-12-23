@@ -852,7 +852,7 @@ const LS = 'jasan_ledger_v1';
 /* 빌드 시각. build.py 가 채워 넣는다.
    "지금 보고 있는 게 어느 버전인가" 를 두 번이나 못 답해서 넣었다 — 브라우저 캐시나
    설치 지연으로 옛 화면을 보고 있으면 아무리 고쳐도 그대로다. */
-const BUILD = '2026-11-27 16:49';
+const BUILD = '2026-12-23 08:41';
 const ACCTS = { '3020': 'mm', '3081': 'vr' };          // 계좌 앞 4자리 → 계정
 const ACCT_LABEL = { mm: '무매', vr: 'VR' };
 let state = null, dbRef = null, dirty = new Set(), pushT = null, remoteOn = false;
@@ -966,8 +966,26 @@ function syncNote(ok, err) {
 }
 
 /* ===================== 계산 엔진 ===================== */
-function calc(x) {
-  const p = x.px;
+/* 뉴욕 장전 값 — **화면에만 얹는다** (2026-12-22, 사용자: "오늘 시세에 나스닥 장외 현재가 반영").
+   시세 프록시가 정규장 값과 따로 준다(ext — 다음 세션의 장전에만: 서울 18:00~23:30, 서머타임 17:00~22:30).
+   **원장 px 에는 적지 않는다.** 무매·VR 은 공식 종가를 모르는 줄(미국 휴장 다음 날 · 아침 동기화가 늦은 날)의 원장 시세를 그 세션의 종가로
+   읽고(ibRun closeD · VR closeFor), 다음 날 전일비·그래프·기록은 그 줄의 값을 그대로 쓴다. 적으면 주문표가 실행기와 어긋나 그날 밤 판이
+   '웹 주문표와 다름' 으로 멈추고, 전일비는 종가끼리가 아니라 어제 저녁 장전 값과 견주게 된다.
+   EXT = { d: 얹을 원장 날짜, px: { T, S, QLD } } — 조회마다 새로 잡는다(refreshQuotes). 손으로 넣은 값·이월된 값에는 안 얹는다.
+   **원장의 마지막 날에만** 얹는다 — 밤새 열어 둔 앱이 새 날을 만들면(또는 다른 기기가 만든 날을 받으면) 어제 줄은 정규장 값으로 돌아간다.
+   남겨 두면 시세를 새로 받기 전까지 아침 전일비가 어제 저녁 장전 값과 견준 것이 된다(검토 2026-12-23).
+   pxNow(x) 는 **보여 주는 값에만** 쓴다 — 주문표·사이클·검증의 기준·저장·서버로 가는 값은 x.px 그대로(시험 test_engine_diff.py 가 지킨다) */
+let EXT = null;
+const pxExt = (x, k) => !!(EXT && x.d === EXT.d && x.d === latestKey() && num(EXT.px[k]) > 0 && (x.pxs || {})[k] === 'auto');
+function pxNow(x) {
+  if (!EXT || x.d !== EXT.d) return x.px;
+  const p = { ...x.px };
+  Object.keys(EXT.px).forEach(k => { if (pxExt(x, k)) p[k] = num(EXT.px[k]); });
+  return p;
+}
+const extTag = (x, k) => pxExt(x, k) ? ' <span class="u">장전</span>' : '';
+/* p 를 넘기면 그 시세로 잰다 — CSV 는 기록 그대로(x.px) */
+function calc(x, p = pxNow(x)) {
   const usdStock = (num(x.mm.T.q) + num(x.vr.T.q)) * num(p.T) + num(x.mm.S.q) * num(p.S);
   const fx = num(p.FX);
   const usK = usdStock * fx / 1e4;
@@ -1007,7 +1025,7 @@ const GROUPS = ['부동산', '주식', '현금', 'DC', '자녀'];
    cat  core = 공통     → 세 범위 모두 포함
    cat  ex   = DC·자녀  → 자산에서 제외, 금융·전체에 포함            */
 function items(x) {
-  const c = calc(x), p = x.px;
+  const c = calc(x), p = pxNow(x);
   return [
     { g: '부동산', cat: 're', k: 'ber', n: L('ber', '부동산 A'), v: num(x.re.ber) },
     { g: '부동산', cat: 're', k: 'dia', n: L('dia', '부동산 B'), v: num(x.re.dia) },
@@ -1431,7 +1449,7 @@ function heroLive(x, scope) {
   const when = '마지막 조회 ' + hhmm(quoteAt) + (quoteTry > quoteAt ? ` · ${hhmm(quoteTry)} 조회는 실패` : '');
   return bad.length
     ? { st: 'stale', tip: `실시간 아님 — ${bad.join(', ')} · ${when}` }
-    : { st: 'live', tip: `실시간 시세 — ${ks.map(k => PX_NAME[k]).join(' · ')} · ${when}` };
+    : { st: 'live', tip: `실시간 시세 — ${ks.map(k => PX_NAME[k] + (pxExt(x, k) ? '(장전)' : '')).join(' · ')} · ${when}` };
 }
 /* 손익분기 — QQQ 가 몇 % 움직이면 분석 탭 누적수익이 0 이 되나 (2026-11-17, 사용자 결정).
    원금은 분석 탭과 같은 pBasis. 나스닥100 을 따르는 것만 (1+x)^β 로 움직이고(복리 가정 · 환율 고정) 나머지는 그대로:
@@ -1442,7 +1460,7 @@ function heroLive(x, scope) {
 const BE_B = { T: 3, QLD: 2, LEV: 2, RISE: 1, KoAct: 0.76, TIME: 0.74, TDF: 0.64 };
 const BE_N = { T: 'TQQQ', QLD: '자녀 QLD', LEV: 'ISA 레버리지', RISE: 'DC RISE', KoAct: 'DC KoAct', TIME: 'DC TIME', TDF: 'DC TDF' };
 function beLegs(x, c, all) {
-  const p = x.px, d = x.dc || {}, legs = [];
+  const p = pxNow(x), d = x.dc || {}, legs = [];
   const add = (k, v) => { if (v) legs.push({ k, v, b: BE_B[k] }); };
   add('T', (num(x.mm.T.q) + num(x.vr.T.q) + xtQty(x)) * num(p.T) * c.fx / 1e4);   // 별도 TQQQ 도 3배(2026-11-21 · 제외면 0)
   add('LEV', c.isaV);
@@ -1579,7 +1597,7 @@ function plRow(n, b, px, fx) {
 }
 
 function plRows() {
-  const x = latest(), c = calc(x), p = x.px, fx = c.fx, fx0 = num(state.fx0);
+  const x = latest(), c = calc(x), p = pxNow(x), fx = c.fx, fx0 = num(state.fx0);
   const B = {}; BKEYS.forEach(k => B[k] = (SEED.basis && SEED.basis[k]) || { cost: 0 });
   const man = w => w / 1e4;                                  // 원 → 만원
 
@@ -1850,7 +1868,7 @@ function renderAnalysis() {
      들고 있어 계좌별로 가르지 못한다. 계좌별 수익률이 필요해지면 예수금 입력을
      둘로 나눠야 한다. */
   const usdCost = usB;
-  const usdVal = num(x.mm.T.q) * num(x.px.T) + num(x.mm.S.q) * num(x.px.S) + num(x.vr.T.q) * num(x.px.T);
+  const usdVal = c.usdStock;                                   // 종합과 같은 시세(장전이면 장전 값)로 — 무매·VR 셋의 합
   const pool = num(x.usd), seed = usdCost + pool, gainU = usdVal - usdCost;
   const usd0 = v => '$' + fmt(v, 0);
   const poolBlock = seed > 0 ? `<div class="scroll" style="margin-top:12px"><table class="tbl">
@@ -2062,6 +2080,10 @@ async function refreshQuotes(manualTrigger) {
   quoteTry = Date.now(); if (Object.keys(got).length) quoteAt = quoteTry;
   x.sma = x.sma || {};
   Object.entries(lastSma).forEach(([k, v]) => { if (x.sma[k] !== v) { x.sma[k] = v; changed++; } });
+  /* 뉴욕 장전 값은 화면에만(EXT — 계산 엔진 머리). 원장에는 바로 위에서 정규장 값을 적었다. 프록시가 못 준 조회면 비운다 */
+  const ext = {};
+  Object.keys(lastExt).forEach(k => { if (from[k] === '시세 프록시') ext[k] = lastExt[k]; });
+  EXT = Object.keys(ext).length ? { d: x.d, px: ext } : null;
   const missing = Object.keys(SYM).filter(k => got[k] == null && x.pxs[k] === 'carry');
   if (changed) { x.stale = Object.values(x.pxs).includes('carry'); markDirty(latestKey()); saveLocal(); }
   quoting = false;
@@ -2085,6 +2107,9 @@ async function refreshQuotes(manualTrigger) {
           : `<br>수집 앱이 15분마다 올린 값을 읽습니다. 계속 비어 있으면 폰에서 앱을 열어 <b>지금 전송하고 시세 받기</b>를 눌러 보세요.`)
         + `<br><span class="u">브라우저는 CORS 때문에 Yahoo·Stooq 에 직접 닿지 못합니다. 미국 종목은 아래 TwelveData 키를 넣으면 직접 조회되고, 한국 ETF는 수집 앱이 유일한 경로입니다.</span>`;
     }
+    const xk = Object.keys(ext).filter(k => pxExt(x, k));
+    if (xk.length) note.innerHTML += `<br>${xk.map(k => PX_NAME[k]).join(' · ')} 는 뉴욕 <b>장전</b> 시세입니다(정규장 ${xk.map(k => fmt(num(x.px[k]), 2)).join(' · ')}).
+      화면에만 쓰고, 하루 기록과 무매·VR 주문표는 정규장 값으로 셉니다.`;
   }
   if (manualTrigger) toast(Object.keys(got).length ? '시세를 갱신했습니다' : '조회하지 못했습니다. 전일 값을 유지합니다');
 }
@@ -2579,11 +2604,11 @@ function renderInput() {
   if (bn) bn.innerHTML = `웹앱 빌드 <b>${esc(BUILD)}</b>`
     + ` · 기록 ${dayKeys().length}일 (${dayKeys()[0]} ~ ${latestKey()})`
     + ` · 서버 ${SB && sbTok ? '연결됨' : '연결 안 됨'}`;
-  const x = latest();
+  const x = latest(), pn = pxNow(x);
   $('#pxEdit').innerHTML = PX_FIELDS.map(([k, l, u, st]) => {
     const src = (x.pxs && x.pxs[k]) || 'manual';
-    return `<div class="erow"><label>${l} <span class="u">${u}</span><span class="src ${src}">${SRC_LBL[src]}</span></label>
-     <input class="num" type="number" step="${st}" data-px="${k}" value="${num(x.px[k])}"></div>`;
+    return `<div class="erow"><label>${l} <span class="u">${u}</span><span class="src ${src}">${pxExt(x, k) ? '장전' : SRC_LBL[src]}</span></label>
+     <input class="num" type="number" step="${st}" data-px="${k}" value="${num(pn[k])}"></div>`;
   }).join('')
     + `<div class="erow"><label style="color:var(--muted);font-size:11.5px">DC 평가액은 아래 보유 현황에서 직접 입력</label></div>`;
   const ak = $('#apiKey'); if (ak && document.activeElement !== ak) ak.value = (state.api && state.api.key) || '';
@@ -2611,7 +2636,7 @@ function renderInput() {
   const ps = $('#pxSum');
   if (ps) {
     const tmp = PX_FIELDS.filter(([k]) => ((x.pxs && x.pxs[k]) || 'manual') === 'carry').length;
-    ps.textContent = `TQQQ ${fmt(num(x.px.T), 2)} · SOXL ${fmt(num(x.px.S), 2)}`
+    ps.textContent = `TQQQ ${fmt(num(pn.T), 2)} · SOXL ${fmt(num(pn.S), 2)}`
       + (num(x.px.FX) ? ` · ${fmt(num(x.px.FX), 0)}원` : '') + (tmp ? ` · 임시 ${tmp}건` : '');
   }
   const ss = $('#sbState'); if (ss) ss.textContent = SB && sbTok ? '연결됨' : '연결 안 됨';
@@ -4028,9 +4053,9 @@ function ibCycPanel() {
    증감 = 총액 − 시드 — 현황 표의 '시드 기준 수익률' 과 같은 분자다.
    필요 Pool 합은 **켠 자리만** 더한다. 달러예수금은 원장 값(3020·3081 두 계좌의 합)이다. */
 function ibSums() {
-  const x = latest();
+  const x = latest(), pn = pxNow(x);
   return IB_SLOTS.map(sl => {
-    const close = num(x.px[sl.px]);
+    const close = num(pn[sl.px]);
     if (sl.vr) {
       const r = vrRun(sl.k);
       if (!r) return { sl, off: true };
@@ -4146,7 +4171,7 @@ function renderIB() {
   }
   const sl = IB_SLOTS.find(s => s.k === UI.ib) || IB_SLOTS[0];
   const cfg = ibCfg(sl.k);
-  const x = latest(), close = num(x.px[sl.px]);
+  const x = latest(), close = num(pxNow(x)[sl.px]);          // 보여 주는 현재가 — 주문표의 종가는 st.close
   const curQ = num(x[sl.g][sl.s].q);
   const run = ibRun(sl.k);
   let out = '';
@@ -4203,7 +4228,7 @@ function renderIB() {
       <div class="note" style="margin-top:8px">보유 <b>${fmt(st.q, 0)}주</b> ·
         평단가 <b>${ibU(st.avg, 4)}</b> ·
         사용한 시드 <b>${ibU(used, 0)}</b> / ${ibU(num(cfg.seed), 0)}
-        <span class="u">현재가 ${ibU(close)}</span></div>
+        <span class="u">현재가 ${ibU(close)}${pxExt(x, sl.px) ? ' 장전' : ''}</span></div>
       ${st.tWhy ? `<div class="note" style="margin-top:4px">T 변화 <b>${fmt(st.T - num(st.tAdd), 4)} → ${fmt(st.T, 4)}</b> — ${esc(st.tWhy)}</div>` : ''}
       ${run.planSt !== st ? `<div class="note" style="margin-top:4px">오늘 주문표는 장 진행 전 상태(T <b>${fmt(run.planSt.T, 4)}</b>)로 만든 표 그대로입니다 — 장 중 체결은 장이 끝나면 다음 표에 들어갑니다.</div>` : ''}
     </div>`;
@@ -4259,7 +4284,7 @@ function renderIB() {
       <tr><th>${sl.n}</th><th>USD</th></tr>
       <tr><td>보유수량</td><td>${fmt(st.q, 0)}주</td></tr>
       <tr><td>평단가 <span class="u">이동평균</span></td><td>${ibU(st.avg, 4)}</td></tr>
-      <tr><td>현재가</td><td>${ibU(close)}</td></tr>
+      <tr><td>현재가${extTag(x, sl.px)}</td><td>${ibU(close)}</td></tr>
       <tr><td>주식 평가액</td><td>${ibU(val, 0)}</td></tr>
       <tr><td>매입금액 <span class="u">평단 × 수량</span></td><td>${ibU(st.q * st.avg, 2)}</td></tr>
       <tr><td>사용한 시드 <span class="u">매입금액 − 누적실현</span></td><td>${ibU(used, 2)}</td></tr>
@@ -7324,7 +7349,7 @@ const VR_FIELDS = [
 
 function vrPanel(sl) {
   const cfg = vrCfg(sl.k), x = latest();
-  const close = num(x.px[sl.px]), curQ = num(x[sl.g][sl.s].q);
+  const close = num(pxNow(x)[sl.px]), curQ = num(x[sl.g][sl.s].q);   // 보여 주는 현재가 — 주문표(run.orders)는 V 와 보유로 만든다
   const run = vrRun(sl.k);
   let out = '';
 
@@ -7425,7 +7450,7 @@ function vrPanel(sl) {
     out += `<h2 class="sec">현황과 수익률</h2><div class="card pad"><div class="scroll"><table class="tbl">
       <tr><th>${sl.n}</th><th>USD</th></tr>
       <tr><td>보유수량</td><td>${fmt(q, 0)}주</td></tr>
-      <tr><td>현재가</td><td>${ibU(close)}</td></tr>
+      <tr><td>현재가${extTag(x, sl.px)}</td><td>${ibU(close)}</td></tr>
       <tr><td>주식 평가금</td><td>${ibU(val, 0)}</td></tr>
       <tr><td>기준선 V</td><td>${ibU(V, 2)}</td></tr>
       <tr><td>평가금 ÷ V</td><td>${fmt(pct, 1)}%</td></tr>
@@ -8806,7 +8831,7 @@ $('#expBtn').addEventListener('click', () => {
     'TQQQ', 'SOXL', 'QLD', '레버리지', '환율', '금융', '자산', '전체', '별도TQQQ주수'];
   const lines = [head.join(',')];
   ks.forEach(k => {
-    const x = state.days[k], c = calc(x);
+    const x = state.days[k], c = calc(x, x.px);                // 원장에 적힌 시세로 — 저녁 장전 값은 얹지 않는다
     lines.push([k, x.re.ber, x.re.dia, x.re.loan, x.mm.T.q, x.mm.T.c, x.mm.S.q, x.mm.S.c,
       x.vr.T.q, x.vr.T.c, x.isa.q, x.usd, x.krw, x.sav.h, x.sav.w, x.dcv, c.kidQ.toFixed(4),
       x.px.T, x.px.S, x.px.QLD, x.px.LEV, x.px.FX,
@@ -9676,8 +9701,10 @@ async function recoverServer() {
    함수가 아직 배포되지 않았으면 조용히 빠지고 아래 공급자들이 받는다. */
 let proxyDead = false;                                   // 없는 함수를 매번 두드리지 않는다
 let lastSma = {};                                        // 프록시가 함께 준 5일 이동평균
+let lastExt = {};                                        // 프록시가 따로 준 뉴욕 장전 값 — 화면에만 얹는다(refreshQuotes 가 EXT 로)
 PROVIDERS.unshift({
   name: '시세 프록시', fn: async () => {
+    lastExt = {};                                        // 못 받은 조회에 지난번 장전 값이 남지 않게 먼저 비운다
     if (proxyDead || !SB || !sbTok) return {};
     try {
       const syms = Object.values(SYM).join(',');
@@ -9691,6 +9718,9 @@ PROVIDERS.unshift({
       lastSma = {};
       Object.entries((j && j.sma) || {}).forEach(([sym, v]) => {
         const k = inv[sym]; if (k && +v > 0) lastSma[k] = +v;
+      });
+      Object.entries((j && j.ext) || {}).forEach(([sym, v]) => {
+        const k = inv[sym]; if (k && +v > 0) lastExt[k] = +v;
       });
       return o;
     } catch (e) {
@@ -9762,7 +9792,7 @@ const API_TXK = { div: '배당', int: '이자', fee: '수수료', fx: '환전', 
 const API_TX_PUT = ['div', 'int', 'fee'];
 /* 알리기만 하는 입출금 — 원금(입출금 탭)이나 원화예수금이 함께 움직인다 */
 const API_TX_ASK = ['fx', 'in', 'out', 'other'];
-let API = { at: 0, m: {}, err: '', rec: null, busy: false };
+let API = { at: 0, got: 0, m: {}, err: '', rec: null, busy: false };   // at 마지막으로 청한 때 · got 마지막으로 **받은** 때
 
 const apiV = k => (API.m[k] || {}).v;
 /* 속성값 이스케이프 — esc 는 &<> 만 바꾼다(글자 자리용). title="…" 안에 서버 글자를 넣을 때는 따옴표까지 */
@@ -9779,7 +9809,7 @@ async function apiFetch(force) {
   try {
     const rows = await sbReq('/rest/v1/meta?k=in.(' + API_KEYS.join(',') + ')&select=k,v,updated_at');
     const m = {}; (rows || []).forEach(r => { m[r.k] = { v: r.v, u: Date.parse(r.updated_at) || 0 }; });
-    API.m = m; API.err = ''; API.errAt = 0; API.ok = true;   // ok — 한 번이라도 받았다(폰 알림 확인은 그 뒤에, 검토 2026-10-14)
+    API.m = m; API.got = Date.now(); API.err = ''; API.errAt = 0; API.ok = true;   // ok — 한 번이라도 받았다(폰 알림 확인은 그 뒤에, 검토 2026-10-14)
     if (m.apiCloses && m.apiCloses.v) IB_OFF = m.apiCloses.v;
     /* 정시 깨우기 기록 (2026-10-13, supabase/dispatch.sql) — 함수가 아직 없으면(404) null: 설정 전이라 알리지 않는다 */
     try { API.disp = await sbReq('/rest/v1/rpc/trader_dispatch_recent', { method: 'POST', body: '{}' }) || []; }
@@ -10610,14 +10640,54 @@ function apiRunBad(r) {
   if (r.stopped && API_BENIGN.some(b => String(r.stopped).includes(b))) return false;
   if (r.stopped) return true;
   const quiet = r.mode === 'live' ? ['주문 시간'] : ['주문 시간', '수집기와 겹치지 않음'];
-  /* 더 거는 대폭락 줄이 빠지거나 거부된 것은 경고가 아니다(오늘 표는 나갔다) — 실행기 Report._hard 와 같다 */
-  const hard = (r.lines || []).filter(l => !(l.extra && l.extra.alpha && (l.state === 'rejected' || l.state === 'skipped')));
-  /* raise_fail — 낮춰 낸 매수를 올리는 정정이 안 된 줄(실행기 2026-11-24). 줄은 '있음' 이지만 사람이 볼 일이다 */
+  /* raise_fail — 낮춰 낸 매수를 올리는 정정이 안 된 줄(실행기 2026-11-24). 줄은 '있음' 이지만 사람이 볼 일이다.
+     raise_wait — 메리츠 장애로 이 판이 못 올린 줄, 뒤에 올릴 판이 남아 있다(2026-12-23 — apiWait 가 '이어서' 로 보인다) */
   return (r.gates || []).some(g => !g.ok && !quiet.includes(g.name))
-    || hard.some(l => l.state === 'rejected' || l.state === 'unknown' || (r.mode === 'live' && l.state === 'skipped' && l.why)
-      || !!(l.extra && l.extra.raise_fail));
+    || apiHard(r).some(l => l.state === 'rejected' || l.state === 'unknown' || (r.mode === 'live' && l.state === 'skipped' && l.why)
+      || !!(l.extra && (l.extra.raise_fail || l.extra.raise_wait)));
 }
+/* 사람이 볼 줄 — 더 거는 대폭락 줄은 빠지거나 거부되거나 답이 없어도 경고가 아니다(오늘 표는 나갔고 다음 판이 목록으로 확인한다). 실행기 Report._hard 와 같다 */
+const apiHard = r => (r.lines || []).filter(l => !(l.extra && l.extra.alpha));
 const apiRunT = r => Date.parse((r && r.t) || '') || 0;
+/* 메리츠 장애(또는 방금 끝난 수집기 판)로 못 낸 판 — 실행기가 다음 판에서 빠진 줄만 이어서 낸다. run.wait_note 가 적은 info.wait(2026-12-22):
+   why 까닭 · what 줄 수 · say 무엇이 덜 됐나 · todo 사람이 하면 되는 일 · slots 남은 판 시각 전부(at 은 그 첫째, 0 = 남은 판 없음) · last 그 판이 마지막 ·
+   until 낼 수 있는 마지막 때.
+   판 기록은 판이 **끝나야** 온다 — 메리츠가 끊긴 판은 기다리느라 10분을 넘긴다. 그래서 판 시각에서 API_WAIT_MAX 까지는 '결과를 기다리는 중' 이고, 그것도 서버
+   값을 **실제로 받은 때**(API.got)로 잰다. 못 받고 있거나 방금 화면을 연 것이면 '판이 안 돌았다' 고 하지 않는다 — 돈 판이 이미 냈을 수 있어, 그 말을 믿고
+   또 내면 두 번 산다(검토 2026-12-23) */
+const API_WAIT_MAX = 20 * 60e3;
+const apiWaitOf = r => (r && r.mode === 'live' && r.info && r.info.wait) || null;
+/* 지금 어디쯤인가 — run 도는 중이거나 결과를 아직 못 받은 판 · next 다음 판 · live 아직 이어서 낼 수 있다 · last 그 뒤에 남은 판이 없다 · over 마감이 지났다 · end 다 끝난 때 */
+function apiWaitNow(w) {
+  const now = Date.now(), until = num(w.until) || Infinity;
+  const slots = (Array.isArray(w.slots) && w.slots.length ? w.slots : [w.at]).map(num).filter(x => x > 0);
+  const over = now >= until, next = slots.find(x => x > now) || 0;
+  const run = slots.filter(x => x <= now && num(API.got) < x + API_WAIT_MAX).pop() || 0;
+  const live = !over && !!(run || next);
+  return { slots, run, next, over, live, last: live && (!next || (!run && next === slots[slots.length - 1])),
+    end: slots.length ? Math.min(slots[slots.length - 1] + API_WAIT_MAX, until) : 0 };
+}
+const apiAtTxt = ms => { const k = apiKst(num(ms)), n = apiKst(); return (k.d === n.d ? '' : apiDayTxt(k.d, n.d) + ' ') + pad2(k.hm / 60 | 0) + ':' + pad2(k.hm % 60); };
+/* 못 낸 판의 띠 — 이어서 낼 판이 남았으면 노랗게(할 일 없음), 그 판이 마지막이거나 결과가 끝내 안 왔으면 빨갛게 할 일과 마감까지(검토 2026-12-23).
+   '확인' 열쇠: 실행기가 적은 그대로면 그 판의 것(run)이고, 시간이 흘러 웹이 스스로 한 말은 따로(late) — 같은 열쇠에 더 늦은 시각을 적으면 그 뒤에 온 판의
+   진짜 경보(시작 시각이 앞선다)까지 '확인한 것' 이 되어 안 보였다 */
+function apiWaitAlert(acct, w, t, stop) {
+  const n = apiWaitNow(w), list = acct === '3081' ? '예약' : '주문', head = `[${acct}] ${w.why} — `;
+  const say = w.say ? w.say + '. ' : w.what ? w.what + ' 아직 안 냄 — ' : '', cut = num(w.until) > 0 ? `서울 ${apiAtTxt(w.until)} 전에 ` : '';
+  const was = `${apiAtTxt(t)} 판 때 ` + say, look = `메리츠 앱에서 ${list} 목록을 먼저 보고 없는 줄만`;      // 그 뒤 판이 냈을 수 있다 — 목록이 먼저, 수집기는 권하지 않는다
+  const run = { key: 'run' + acct, t }, late = { key: 'late' + acct, lv: 'bad' };
+  if (n.live && stop) return { ...run, lv: 'warn', title: `[${acct}] 긴급 정지가 켜져 있어 이어서 내지 않습니다`,
+    body: `${say}정지를 풀면 ${n.next ? apiAtTxt(n.next) : '다음'} 판이 메리츠 ${list} 목록을 다시 보고 빠진 줄만 냅니다` };
+  if (n.live && !n.last) return { ...run, lv: 'warn', title: head + (n.run ? `${apiAtTxt(n.run)} 판의 결과를 기다리는 중` : `${apiAtTxt(n.next)} 에 이어서 냄`),
+    body: n.run ? `${was}그래도 남으면 ${apiAtTxt(n.next)} 에 또 이어서 냅니다` : `${say}메리츠 ${list} 목록을 다시 보고 빠진 줄만 냅니다` };
+  if (n.live && !n.run) return { ...(w.last ? run : { ...late, t: n.next }), lv: 'bad', title: head + `${apiAtTxt(n.next)} 이 마지막 판`,
+    body: `${say}${cut}확인해 주세요${w.todo ? ` — 그때도 안 되면: ${w.todo}` : ''}` };
+  if (n.live) return { ...late, t: n.run, title: head + `마지막 판(${apiAtTxt(n.run)})의 결과를 기다리는 중`, body: `${was}${cut}${look}` };
+  if (!n.slots.length) return { ...run, lv: 'bad', title: head + (n.over ? '시간이 지나 못 냄' : '직접 봐 주세요'),
+    body: say + (n.over ? `더 낼 수 없습니다 — 메리츠 앱에서 ${list} 목록을 한 번 봐 주세요` : cut + (w.todo || `메리츠 앱에서 ${list} 목록 확인`)) };
+  return { ...late, t: n.end, title: head + (num(API.got) < n.end ? '그 뒤 결과를 못 받았습니다' : '이어서 낸 판의 결과가 없습니다'),
+    body: was + (n.over ? `${acct === '3081' ? '장이 열렸습니다' : '주문 받는 시간이 지났습니다'} — 메리츠 앱에서 ${list} 목록을 한 번 봐 주세요` : cut + look) };
+}
 /* 메리츠 조회가 잠깐 끊긴 판 — 뒤에 같은 계좌를 다시 읽은 판이 있으면 풀린 것이다 (2026-10-19, 사용자: "VR 관련 오류 … 확인바람").
    10/18(일) 22:20 VR 판이 토큰 만료·SSL 끊김으로 멈췄는데 1분 뒤 판은 정상이었다 — 그래도 30시간 동안 경고 띠와 '오류' 가 남았다.
    뒤 판이 읽었다는 증거: 판 기록(apiLast)의 '메리츠 조회 ✓' · 이력의 read(실행기 10-19~) · 조회 뒤에야 나오는 VR 정상 멈춤 */
@@ -10641,7 +10711,7 @@ function apiCloseAfter(acct, after) {
 /* 메리츠가 잠깐 안 닿은 장부 — 실행기 run.TRANSIENT 와 같은 낱말. 실행기(__main__._sync)와 같은 규칙으로 경고하지 않는다: 한 번이거나(fails < 2)
    체결을 6시간 안에 받았으면 다음 장부에서 다시 받는다(2026-10-22 — 10/21 23:35 늦게 온 예비 판 뒤 장부 실패 · 10/23 09:00 늦은 예비 장부 실패,
    사용자: "재조회로 가능한 문제일 경우 알람없이 처리"). 연달아 실패하고 체결이 6시간 넘게 묵었으면 경고 */
-const API_TRANSIENT = /EGW0012[13]|만료된 token|UNREACHABLE|연결하지 못했습니다|SSL|TIMEOUT|응답이 오지 않았습니다|RATE_LIMITED|HTTP_ERROR/;
+const API_TRANSIENT = /EGW0012[13]|만료된 token|UNREACHABLE|연결하지 못했습니다|SSL|TIMEOUT|응답이 오지 않았습니다|RATE_LIMITED|HTTP_ERROR|BAD_RESPONSE|UNREADABLE_RESPONSE_CODE|토큰 발급 실패 \(HTTP 5|점검|장애|일시적|잠시 [후뒤]/;
 const API_BOOK_FRESH = 6 * 3600e3;
 /* 장부의 체결을 메리츠에서 실제로 받은 때 — 못 받아 지난 값을 든 장부는 st.fills, 체결이 아예 없으면 0 */
 const apiBookGot = b => !b || b.fills == null ? 0 : (b.stale || []).includes('fills') ? num((b.st || {}).fills) : num(b.t);
@@ -10732,7 +10802,9 @@ function apiAlerts() {
       cand.push({ t: apiRunT(e), mode: e.mode, error: !!e.error, stopped: e.stopped, bad: [...(e.bad || []), ...(e.skip || [])] });
     });
     const top = cand.filter(c => c.t && now - c.t < 30 * 3600e3).sort((a, b) => b.t - a.t)[0];
-    if (top) {
+    const w = top && top.t === apiRunT(r) && apiWaitOf(r);
+    if (w) out.push(apiWaitAlert(acct, w, top.t, !!(stop && stop.on)));
+    else if (top) {
       out.push({ key: 'run' + acct, t: top.t, lv: top.mode === 'live' || top.error ? 'bad' : 'warn',
         title: `[${acct}] 자동매매 ${top.mode === 'live' ? 'live' : 'dry'} — ${top.error ? '실행 오류' : top.stopped ? '멈춤' : '확인 필요'}`,
         body: [top.stopped, (top.bad || []).slice(0, 3).join(' · ')].filter(Boolean).join(' · ') + (top.t !== apiRunT(r) ? ` · ${apiHM(top.t)} 판` : '') });
@@ -10955,13 +11027,15 @@ const apiNextWeekday = d => { let x = d; do { x = apiAddDay(x, 1); } while ([0, 
 const apiBenign = s => !!s && API_BENIGN.some(b => String(s).includes(b));
 /* 무엇이 걸렸나 — 오류 글의 가운데 */
 function apiRunWhy(r) {
+  const w = apiWaitOf(r);
+  if (w && w.why) return String(w.why + (w.what ? ' · ' + w.what : '') + (num(w.at) ? '' : ' · 남은 판 없음')).slice(0, 60);
   if (r.error || (r.stopped && !apiBenign(r.stopped))) return String(r.stopped || '실행 오류').replace(/^\[\d+\]\s*/, '').slice(0, 60);
   const quiet = r.mode === 'live' ? ['주문 시간'] : ['주문 시간', '수집기와 겹치지 않음'];
   const g = (r.gates || []).filter(x => !x.ok && !quiet.includes(x.name)).map(x => x.name);
-  const L = r.lines || [], c = st => L.filter(l => l.state === st && (st !== 'skipped' || (r.mode === 'live' && l.why))).length;
-  const nf = L.filter(l => l.extra && l.extra.raise_fail).length;
+  const L = apiHard(r), c = st => L.filter(l => l.state === st && (st !== 'skipped' || (r.mode === 'live' && l.why))).length;
+  const rf = L.filter(l => l.extra && l.extra.raise_fail), ns = rf.filter(l => l.extra.usd_short).length, nf = rf.length - ns, rw = L.filter(l => l.extra && l.extra.raise_wait).length;
   return [g.slice(0, 2).join(' · '), c('rejected') ? `거부 ${c('rejected')}줄` : '', c('unknown') ? `모름 ${c('unknown')}줄` : '',
-    c('skipped') ? `건너뜀 ${c('skipped')}줄` : '', nf ? `정정 안 됨 ${nf}줄` : ''].filter(Boolean).join(' · ') || '빗장';
+    c('skipped') ? `건너뜀 ${c('skipped')}줄` : '', nf ? `정정 안 됨 ${nf}줄` : '', rw ? `아직 못 올림 ${rw}줄` : '', ns ? `달러 부족으로 덜 올림 ${ns}줄` : ''].filter(Boolean).join(' · ') || '빗장';
 }
 /* 판 기록과 이력을 한 모양으로 — 새것부터. cnt = 주문이 있는 줄(접수·정정·있음·dry) */
 function apiRunHist(acct) {
@@ -10981,7 +11055,16 @@ function apiRunHist(acct) {
 function apiRunStatus(acct, r) {
   const stop = apiV('apiStop') || {}, now = apiKst(), s = String((r && r.stopped) || '');
   const hist = apiRunHist(acct), m = hist.find(h => h.bad || h.cnt > 0);           // 뜻 있는 마지막 판
-  if (m && m.bad && Date.now() - m.t < 30 * 3600e3) return { lv: 'bad', t: `오류 — ${m.why} 확인 필요`, at: m.t, m };
+  if (m && m.bad && Date.now() - m.t < 30 * 3600e3) {
+    const w = m.t === apiRunT(r) && apiWaitOf(r), n = w && apiWaitNow(w);
+    if (n && n.live && stop.on) return { lv: 'stop', t: `정지 — 긴급 정지 켜짐${w.what ? ` · ${w.what} 남음` : ''}`, m };      // 정지 중에는 다음 판도 안 낸다
+    if (n && n.live) {
+      const x = n.run ? `${apiAtTxt(n.run)} 판의 결과 기다림` : n.last ? `${apiAtTxt(n.next)} 이 마지막 판` : `${apiAtTxt(n.next)} 에 이어서 냄`;
+      return n.last ? { lv: 'bad', t: `확인 필요 — ${w.why} · ${x}`, at: m.t, m } : { lv: 'wait', t: `확인 중 — ${w.why} · ${x}`, m };
+    }
+    if (n && n.slots.length) return { lv: 'bad', t: `확인 필요 — ${w.why} · 이어서 낸 판의 결과 없음`, at: m.t, m };
+    return { lv: 'bad', t: `오류 — ${m.why} 확인 필요`, at: m.t, m };
+  }
   if (stop.on) return { lv: 'stop', t: '정지 — 긴급 정지 켜짐' };
   if (/TRADE_MODE=off/.test(s)) return { lv: 'off', t: '꺼짐 — TRADE_MODE=off' };
   if (/꺼져 있음|켜진 무매 자리가 없음/.test(s)) return { lv: 'off', t: '꺼짐 — 켜진 자리가 없음' };
@@ -11042,7 +11125,7 @@ function apiRunRow(acct) {
   const lines = L.map(l => {
     const s = API_STATE[l.state] || [l.state, 'var(--ink2)'];
     /* '이미 냄' 은 숨기되, 정정 이야기(올릴 수 있음 · 정정 안 됨 — 실행기 2026-11-24)가 붙은 줄은 보인다 */
-    const ex = l.extra || {}, rz = !!ex.raise_fail || ex.raise_hint != null;
+    const ex = l.extra || {}, rz = !!ex.raise_fail || ex.raise_wait != null || ex.raise_hint != null;
     const why = l.why && l.state !== 'dry' && !(l.state === 'have' && /^이미/.test(String(l.why)) && !rz) ? String(l.why) : '';
     /* '있음' 줄은 메리츠에 실제로 걸린 값(extra.live_px — 실행기가 짝지은 주문)으로 — 줄의 px 는 이 판이 잰 상한이라 정정이 안 된 줄이
        올라간 것처럼, 올린 줄이 낮춘 것처럼 보였다(검토 2026-11-24 2차) */
