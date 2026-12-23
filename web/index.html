@@ -852,7 +852,7 @@ const LS = 'jasan_ledger_v1';
 /* 빌드 시각. build.py 가 채워 넣는다.
    "지금 보고 있는 게 어느 버전인가" 를 두 번이나 못 답해서 넣었다 — 브라우저 캐시나
    설치 지연으로 옛 화면을 보고 있으면 아무리 고쳐도 그대로다. */
-const BUILD = '2026-12-23 08:41';
+const BUILD = '2026-12-23 14:01';
 const ACCTS = { '3020': 'mm', '3081': 'vr' };          // 계좌 앞 4자리 → 계정
 const ACCT_LABEL = { mm: '무매', vr: 'VR' };
 let state = null, dbRef = null, dirty = new Set(), pushT = null, remoteOn = false;
@@ -10650,12 +10650,13 @@ function apiRunBad(r) {
 const apiHard = r => (r.lines || []).filter(l => !(l.extra && l.extra.alpha));
 const apiRunT = r => Date.parse((r && r.t) || '') || 0;
 /* 메리츠 장애(또는 방금 끝난 수집기 판)로 못 낸 판 — 실행기가 다음 판에서 빠진 줄만 이어서 낸다. run.wait_note 가 적은 info.wait(2026-12-22):
-   why 까닭 · what 줄 수 · say 무엇이 덜 됐나 · todo 사람이 하면 되는 일 · slots 남은 판 시각 전부(at 은 그 첫째, 0 = 남은 판 없음) · last 그 판이 마지막 ·
-   until 낼 수 있는 마지막 때.
+   why 까닭 · what 줄 수 · say 무엇이 덜 됐나 · todo 사람이 하면 되는 일 · kind 갈래(raise = 낮춰 낸 매수를 올리는 일만 남음) · slots 남은 판 시각 전부(at 은
+   그 첫째, 0 = 남은 판 없음) · last 그 판이 마지막 · until 낼 수 있는 마지막 때.
    판 기록은 판이 **끝나야** 온다 — 메리츠가 끊긴 판은 기다리느라 10분을 넘긴다. 그래서 판 시각에서 API_WAIT_MAX 까지는 '결과를 기다리는 중' 이고, 그것도 서버
    값을 **실제로 받은 때**(API.got)로 잰다. 못 받고 있거나 방금 화면을 연 것이면 '판이 안 돌았다' 고 하지 않는다 — 돈 판이 이미 냈을 수 있어, 그 말을 믿고
    또 내면 두 번 산다(검토 2026-12-23) */
 const API_WAIT_MAX = 20 * 60e3;
+const API_WAIT_STOP = 4 * 60e3;      // 판은 마감 이만큼 앞부터 메리츠를 더 기다리지 않는다(run.ALARM_S) — 그때까지 소식이 없으면 사람이 할 차례다
 const apiWaitOf = r => (r && r.mode === 'live' && r.info && r.info.wait) || null;
 /* 지금 어디쯤인가 — run 도는 중이거나 결과를 아직 못 받은 판 · next 다음 판 · live 아직 이어서 낼 수 있다 · last 그 뒤에 남은 판이 없다 · over 마감이 지났다 · end 다 끝난 때 */
 function apiWaitNow(w) {
@@ -10670,19 +10671,26 @@ function apiWaitNow(w) {
 const apiAtTxt = ms => { const k = apiKst(num(ms)), n = apiKst(); return (k.d === n.d ? '' : apiDayTxt(k.d, n.d) + ' ') + pad2(k.hm / 60 | 0) + ':' + pad2(k.hm % 60); };
 /* 못 낸 판의 띠 — 이어서 낼 판이 남았으면 노랗게(할 일 없음), 그 판이 마지막이거나 결과가 끝내 안 왔으면 빨갛게 할 일과 마감까지(검토 2026-12-23).
    '확인' 열쇠: 실행기가 적은 그대로면 그 판의 것(run)이고, 시간이 흘러 웹이 스스로 한 말은 따로(late) — 같은 열쇠에 더 늦은 시각을 적으면 그 뒤에 온 판의
-   진짜 경보(시작 시각이 앞선다)까지 '확인한 것' 이 되어 안 보였다 */
+   진짜 경보(시작 시각이 앞선다)까지 '확인한 것' 이 되어 안 보였다.
+   마지막 판이 도는 동안에는 손으로 내라고 하지 않는다 — 판은 3분쯤 지켜본 뒤 같은 줄을 내므로 그 사이에 내면 둘이 된다. 올리기만 남은 판은 '없는 줄' 이 아니라
+   정정이다 — 주문은 이미 걸려 있어 새로 내면 둘이 된다(검토 2026-12-23) */
 function apiWaitAlert(acct, w, t, stop) {
-  const n = apiWaitNow(w), list = acct === '3081' ? '예약' : '주문', head = `[${acct}] ${w.why} — `;
+  const n = apiWaitNow(w), list = acct === '3081' ? '예약' : '주문', head = `[${acct}] ${w.why} — `, up = w.kind === 'raise';
   const say = w.say ? w.say + '. ' : w.what ? w.what + ' 아직 안 냄 — ' : '', cut = num(w.until) > 0 ? `서울 ${apiAtTxt(w.until)} 전에 ` : '';
-  const was = `${apiAtTxt(t)} 판 때 ` + say, look = `메리츠 앱에서 ${list} 목록을 먼저 보고 없는 줄만`;      // 그 뒤 판이 냈을 수 있다 — 목록이 먼저, 수집기는 권하지 않는다
+  const was = `${apiAtTxt(t)} 판 때 ` + say, again = up ? '지금 가격으로 다시 재서 올립니다' : `메리츠 ${list} 목록을 다시 보고 빠진 줄만 냅니다`;
+  const look = up ? `${w.todo || '메리츠 앱에서 정정'} — 새로 내지 마세요` : `메리츠 앱에서 ${list} 목록을 먼저 보고 없는 줄만`;      // 그 뒤 판이 냈을 수 있다 — 목록이 먼저, 수집기는 권하지 않는다
   const run = { key: 'run' + acct, t }, late = { key: 'late' + acct, lv: 'bad' };
   if (n.live && stop) return { ...run, lv: 'warn', title: `[${acct}] 긴급 정지가 켜져 있어 이어서 내지 않습니다`,
-    body: `${say}정지를 풀면 ${n.next ? apiAtTxt(n.next) : '다음'} 판이 메리츠 ${list} 목록을 다시 보고 빠진 줄만 냅니다` };
+    body: (n.run ? was : say) + (n.next ? `정지를 풀면 ${apiAtTxt(n.next)} 판이 ${again}` : `정지를 풀어도 이어서 할 판이 없을 수 있습니다 — ${cut}${look}`) };
   if (n.live && !n.last) return { ...run, lv: 'warn', title: head + (n.run ? `${apiAtTxt(n.run)} 판의 결과를 기다리는 중` : `${apiAtTxt(n.next)} 에 이어서 냄`),
-    body: n.run ? `${was}그래도 남으면 ${apiAtTxt(n.next)} 에 또 이어서 냅니다` : `${say}메리츠 ${list} 목록을 다시 보고 빠진 줄만 냅니다` };
+    body: n.run ? `${was}그래도 남으면 ${apiAtTxt(n.next)} 에 또 이어서 ${up ? '올립니다' : '냅니다'}` : say + again };
   if (n.live && !n.run) return { ...(w.last ? run : { ...late, t: n.next }), lv: 'bad', title: head + `${apiAtTxt(n.next)} 이 마지막 판`,
     body: `${say}${cut}확인해 주세요${w.todo ? ` — 그때도 안 되면: ${w.todo}` : ''}` };
-  if (n.live) return { ...late, t: n.run, title: head + `마지막 판(${apiAtTxt(n.run)})의 결과를 기다리는 중`, body: `${was}${cut}${look}` };
+  if (n.live) {
+    const by = Math.max(n.run, Math.min(n.run + API_WAIT_MAX, (num(w.until) || Infinity) - API_WAIT_STOP)), busy = !up && Date.now() < by;
+    return { ...late, t: up || busy ? n.run : by, title: head + `마지막 판(${apiAtTxt(n.run)})의 결과를 기다리는 중`,
+      body: was + (busy ? `지금 그 판이 내는 중일 수 있습니다 — ${apiAtTxt(by)} 까지는 직접 내지 마세요` : cut + look) };
+  }
   if (!n.slots.length) return { ...run, lv: 'bad', title: head + (n.over ? '시간이 지나 못 냄' : '직접 봐 주세요'),
     body: say + (n.over ? `더 낼 수 없습니다 — 메리츠 앱에서 ${list} 목록을 한 번 봐 주세요` : cut + (w.todo || `메리츠 앱에서 ${list} 목록 확인`)) };
   return { ...late, t: n.end, title: head + (num(API.got) < n.end ? '그 뒤 결과를 못 받았습니다' : '이어서 낸 판의 결과가 없습니다'),
@@ -10807,7 +10815,7 @@ function apiAlerts() {
     else if (top) {
       out.push({ key: 'run' + acct, t: top.t, lv: top.mode === 'live' || top.error ? 'bad' : 'warn',
         title: `[${acct}] 자동매매 ${top.mode === 'live' ? 'live' : 'dry'} — ${top.error ? '실행 오류' : top.stopped ? '멈춤' : '확인 필요'}`,
-        body: [top.stopped, (top.bad || []).slice(0, 3).join(' · ')].filter(Boolean).join(' · ') + (top.t !== apiRunT(r) ? ` · ${apiHM(top.t)} 판` : '') });
+        body: [top.stopped, (top.bad || []).slice(0, 3).map(x => apiGateSay(x, true)).join(' · ')].filter(Boolean).join(' · ') + (top.t !== apiRunT(r) ? ` · ${apiHM(top.t)} 판` : '') });
     }
     const b = apiBook(acct);
     if (b && (b.fatal || (b.errs || []).length) && !apiBookBlip(b)) out.push({ key: 'book' + acct, t: num(b.t), lv: 'warn', title: `[${acct}] 장부 동기화 — 못 받은 조회`, body: (b.errs || []).join(' · ').slice(0, 200) });
@@ -11025,13 +11033,16 @@ const apiDayTxt = (d, today) => d === today ? '오늘' : d === apiAddDay(today, 
 /* 다음 평일(서울). 미국 휴장은 모른다 — 그날 판이 '오늘은 미국 휴장' 으로 적고 지나간다 */
 const apiNextWeekday = d => { let x = d; do { x = apiAddDay(x, 1); } while ([0, 6].includes(apiWdOf(x))); return x; };
 const apiBenign = s => !!s && API_BENIGN.some(b => String(s).includes(b));
+/* 빗장 이름은 '지켜진 모습' 이라, 걸린 까닭으로 적으면 뜻이 뒤집혀 읽히는 것이 있다('같은 주문이 둘이 아님') — [무엇이, 할 일] */
+const API_GATE_SAY = { '같은 주문이 둘이 아님': ['같은 주문이 둘', '메리츠 앱에서 하나를 취소'], '표에 없는 새 주문이 없음': ['표에 없는 주문이 있음', '겹쳤는지 메리츠 앱에서 확인'] };
+const apiGateSay = (s, todo) => API_GATE_SAY[s] ? API_GATE_SAY[s].slice(0, todo ? 2 : 1).join(' — ') : s;
 /* 무엇이 걸렸나 — 오류 글의 가운데 */
 function apiRunWhy(r) {
   const w = apiWaitOf(r);
   if (w && w.why) return String(w.why + (w.what ? ' · ' + w.what : '') + (num(w.at) ? '' : ' · 남은 판 없음')).slice(0, 60);
   if (r.error || (r.stopped && !apiBenign(r.stopped))) return String(r.stopped || '실행 오류').replace(/^\[\d+\]\s*/, '').slice(0, 60);
   const quiet = r.mode === 'live' ? ['주문 시간'] : ['주문 시간', '수집기와 겹치지 않음'];
-  const g = (r.gates || []).filter(x => !x.ok && !quiet.includes(x.name)).map(x => x.name);
+  const g = (r.gates || []).filter(x => !x.ok && !quiet.includes(x.name)).map(x => apiGateSay(x.name));
   const L = apiHard(r), c = st => L.filter(l => l.state === st && (st !== 'skipped' || (r.mode === 'live' && l.why))).length;
   const rf = L.filter(l => l.extra && l.extra.raise_fail), ns = rf.filter(l => l.extra.usd_short).length, nf = rf.length - ns, rw = L.filter(l => l.extra && l.extra.raise_wait).length;
   return [g.slice(0, 2).join(' · '), c('rejected') ? `거부 ${c('rejected')}줄` : '', c('unknown') ? `모름 ${c('unknown')}줄` : '',
@@ -11047,7 +11058,7 @@ function apiRunHist(acct) {
     if (!e) return;
     const bad = !apiBenign(e.stopped) && !!(e.error || (e.mode === 'live' ? e.alarm : (e.push != null ? e.push : e.alarm))) && !apiHealed(acct, e);
     /* skip — 빗장은 다 통과하고 줄만 걸린 판의 까닭(실행기 10-20~). 없으면 '빗장' 으로만 떴다 */
-    out.push({ t: apiRunT(e), bad, why: [e.stopped, ...(e.bad || []), ...(e.skip || [])].filter(Boolean).slice(0, 2).join(' · ').slice(0, 60) || '빗장',
+    out.push({ t: apiRunT(e), bad, why: [e.stopped, ...(e.bad || []).map(x => apiGateSay(x)), ...(e.skip || [])].filter(Boolean).slice(0, 2).join(' · ').slice(0, 60) || '빗장',
       stopped: e.stopped || '', cnt: live.reduce((a, k) => a + num((e.n || {})[k]), 0) });
   });
   return out.filter(h => h.t).sort((a, b) => b.t - a.t);
@@ -11160,7 +11171,7 @@ function apiLogRows(acct) {
   return '<div class="scroll"><table class="tbl"><tr><th>시각</th><th>모드</th><th>결과</th></tr>' + lg.slice(0, 30).map(e => {
     const n = e.n || {}, cnt = Object.keys(n).map(k => (API_STATE[k] || [k])[0] + ' ' + n[k]).join(' · '), healed = apiHealed(acct, e);
     return `<tr><td class="num">${apiHM(e.t)}</td><td>${esc(e.mode || '')}</td><td style="text-align:left;white-space:normal;color:${e.alarm && !healed ? 'var(--up)' : 'var(--ink2)'}">`
-      + esc([e.stopped, cnt, (e.bad || []).join(' · '), healed ? '다음 판에서 정상으로 읽음(잠깐 끊김)' : ''].filter(Boolean).join(' — ').slice(0, 260)) + `</td></tr>`;
+      + esc([e.stopped, cnt, (e.bad || []).map(x => apiGateSay(x)).join(' · '), healed ? '다음 판에서 정상으로 읽음(잠깐 끊김)' : ''].filter(Boolean).join(' — ').slice(0, 260)) + `</td></tr>`;
   }).join('') + '</table></div>';
 }
 /* 장부 대조에서 '다른 것' 의 수 — 장부 대조 칸의 요약·펼침과 외부검증 '메리츠' 줄이 같은 수를 쓴다(2026-11-07 apiBookCard 에서 떼어 냄).
