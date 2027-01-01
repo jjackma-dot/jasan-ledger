@@ -856,7 +856,7 @@ const LS = 'jasan_ledger_v1';
 /* 빌드 시각. build.py 가 채워 넣는다.
    "지금 보고 있는 게 어느 버전인가" 를 두 번이나 못 답해서 넣었다 — 브라우저 캐시나
    설치 지연으로 옛 화면을 보고 있으면 아무리 고쳐도 그대로다. */
-const BUILD = '2027-01-01 20:52';
+const BUILD = '2027-01-02 08:47';
 const ACCTS = { '3020': 'mm', '3081': 'vr' };          // 계좌 앞 4자리 → 계정
 const ACCT_LABEL = { mm: '무매', vr: 'VR' };
 let state = null, dbRef = null, dirty = new Set(), pushT = null, remoteOn = false;
@@ -9231,10 +9231,17 @@ $('#expBtn').addEventListener('click', () => {
       x.px.T, x.px.S, x.px.QLD, x.px.LEV, x.px.FX,
       c.fin.toFixed(2), c.asset.toFixed(2), c.total.toFixed(2), c.xtQ, c.pnQ, pnR(x).k, c.pnV.toFixed(2)].join(','));   // 별도 TQQQ(2026-11-21) — 합계에 든 수량, 제외면 0
   });
-  const blob = '﻿' + lines.join('\n');
-  navigator.clipboard ? navigator.clipboard.writeText(blob).then(
-    () => toast('CSV를 클립보드에 복사했습니다'), () => showRaw(blob)) : showRaw(blob);
+  /* 파일로 내려준다 (2027-01-02, 사용자 "CSV 내보내기 해도 파일이 생성되지 않음"). 그전에는 클립보드에 복사만 하고 끝났다.
+     맨 앞 BOM 이 있어야 엑셀이 한글을 안 깨뜨린다 */
+  saveFile('자산원장_' + iso(new Date()) + '.csv', '\ufeff' + lines.join('\r\n') + '\r\n', 'text/csv;charset=utf-8');
+  toast('CSV 파일을 내려받습니다. 다운로드 폴더를 보세요');
 });
+/** 글을 파일로 내려받게 한다. 저장이 끝났는지는 브라우저가 알려 주지 않는다 */
+function saveFile(name, text, type) {
+  const a = document.createElement('a'), u = URL.createObjectURL(new Blob([text], { type }));
+  a.href = u; a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(u), 60000);           // 저장할 곳을 묻는 창이 떠 있는 동안은 남겨 둔다
+}
 function showRaw(t) { $('#ktIn').value = t; openTo('#ktIn'); toast('입력창에 출력했습니다. 복사해 사용하세요'); }
 $('#impBtn').addEventListener('click', () => {
   /* '위 입력창' 은 접혀 있을 수 있다. 안내만 하고 화면은 그대로면 헛말이 된다 */
